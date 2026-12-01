@@ -84,21 +84,57 @@ GitHub Pages 的紀錄一定要關掉 proxy（灰色雲朵）。開著的話，G
 
 ## 搬遷步驟（全部寫成腳本）
 
-腳本放在 `scripts/dns/`，**只在我自己的電腦上跑，不交給 agent**（AGENTS.md 已經規定 agent 不能碰網域）。
+腳本放在 `scripts/dns/`，**只在我自己的電腦上跑，不交給 agent**（AGENTS.md 第 7 條）。
 
-| 腳本 | 做的事 | 主要指令 |
+**入口只有一個：`scripts/dns/setup.sh`**。它是初始化精靈，依序帶操作人員走完全部流程。中斷後重跑，會從還沒通過驗證的階段接著做。
+
+| 順序 | 腳本 | 做的事 | 主要指令 |
+| --- | --- | --- | --- |
+| 0 | `setup.sh` | 檢查工具（缺的用 Homebrew 裝）、AWS 登入、Cloudflare token（可存進 macOS 鑰匙圈）和帳號 | `aws sts get-caller-identity`、Cloudflare `GET /user/tokens/verify` |
+| — | `00-check.sh` | 只讀不寫：輸入網域，顯示 AWS、公開 DNS、Cloudflare 的現況 | 同上 |
+| 1 | `01-export.sh` | 備份 Route 53 的 DNS 紀錄和網域狀態 | `aws route53 list-resource-record-sets`、`aws route53domains get-domain-detail` |
+| 2 | `02-cloudflare-zone.sh` | 建 zone、搬紀錄、關掉 DNSSEC、換 nameserver，再等到 zone 變成 Active | Cloudflare `POST /zones`、`POST /zones/{id}/dns_records`；`aws route53domains disassociate-delegation-signer-from-domain`、`update-domain-nameservers` |
+| 3 | `04-tunnel-access.sh` | 建 Tunnel 和 `ai` 子網域，設定 One-time PIN、Access 應用程式和 email 白名單，產生 gateway 的 `gateway.env` | `cloudflared tunnel create`、`cloudflared tunnel route dns`；Cloudflare Access API |
+| 4 | `03-transfer.sh` | 檢查能不能轉、解鎖、拿授權碼、發起轉移、追蹤進度 | Cloudflare `POST .../registrar/domain-transfer-check`、`POST .../registrations/{domain}/transfer-in`、`GET .../transfer-in-status`；`aws route53domains disable-domain-transfer-lock`、`retrieve-domain-auth-code` |
+
+04 排在 03 前面：Tunnel 只需要 zone 是 Active，不用等 1 到 10 天的註冊商轉移。
+
+**輸入網址的驗證**
+
+操作人員輸入網域後，腳本會依序檢查：
+
+1. **整理格式**：去空白、轉小寫，去掉 `https://`、路徑、port、結尾的點（例如 `HTTPS://Example.com/` → `example.com`）
+2. **檢查格式**：每一段 1 到 63 個字元，只能用英文小寫、數字、連字號；後綴要是有效的 TLD；中文網域要先轉成 `xn--` 開頭的 punycode。連續輸入錯 3 次就結束
+3. **子網域警告**：輸入 `www.` 或 `ai.` 開頭時，提醒這裡要的是主網域
+4. **人工確認**：顯示整理後的網域，請操作人員確認
+5. **確認歸屬**：`aws route53domains get-domain-detail` 要查得到，代表網域真的註冊在目前這個 AWS 帳號，避免打成別人的網域
+6. **危險步驟再確認**：換 nameserver、關 DNSSEC、解除轉移鎖、發起轉移、改 DNS 紀錄之前，都要把網域完整打一次。`--yes` 也不能跳過
+
+**階段驗證**
+
+每個階段結束時做驗證，通過才寫入標記檔 `.state/<網域>/stage-NN.done`。下一個階段開始前會檢查前一階段的標記，關鍵條件（例如 zone 是否 Active）也會重新查一次。
+
+| 階段 | 開始前檢查 | 結束時驗證 |
 | --- | --- | --- |
-| `01-export.sh` | 備份 Route 53 的 DNS 紀錄和網域狀態 | `aws route53 list-resource-record-sets`、`aws route53domains get-domain-detail` |
-| `02-cloudflare-zone.sh` | 建 zone、搬紀錄、關掉 DNSSEC、換 nameserver，再等到 zone 變成 Active | Cloudflare `POST /zones`、`POST /zones/{id}/dns_records`；`aws route53domains disassociate-delegation-signer-from-domain`、`update-domain-nameservers` |
-| `03-transfer.sh` | 檢查能不能轉、解鎖、拿授權碼、發起轉移、追蹤進度 | Cloudflare `POST .../registrar/domain-transfer-check`、`POST .../registrations/{domain}/transfer-in`、`GET .../transfer-in-status`；`aws route53domains disable-domain-transfer-lock`、`retrieve-domain-auth-code` |
-| `04-tunnel-access.sh` | 建 Tunnel 和 DNS 紀錄，設定 One-time PIN 登入、Access 應用程式和 email 白名單 | `cloudflared tunnel create`、`cloudflared tunnel route dns`；Cloudflare Access API |
+| 共通 | AWS：`sts get-caller-identity`，請操作人員確認帳號 ID（SSO 或 MFA 要先登入）。Cloudflare：token 是 active，確認帳號名稱 | — |
+| 01 | 網域在這個 AWS 帳號 | 備份有紀錄，而且包含 SOA |
+| 02 | 01 已通過 | 用 1.1.1.1 和 8.8.8.8 查：NS 已經是 Cloudflare；`@`、`www` 的 A 紀錄和 Route 53 一致；MX 一致；`https://<網域>` 回應 2xx 或 3xx；有 email 的話，請操作人員實際寄一封信確認 |
+| 04 | 02 已通過，zone 是 Active | `ai.<網域>` 解析得到；**沒登入時會被導到 `cloudflareaccess.com`**，確認 Access 真的在保護，沒通過就不准啟動 tunnel |
+| 03 | 02 已通過；zone 是 Active 且 DNSSEC 關閉；網域離到期超過 15 天；操作人員確認收得到註冊聯絡人的 email；`domain-transfer-check` 回報可以轉 | `domain-transfer-check` 回報 `domain_on_cloudflare`；公開 NS 還是 Cloudflare；網站正常 |
+
+**需要人的驗證步驟（腳本會停下來提示）**
+
+- **AWS**：SSO 或 MFA 登入；轉移期間到註冊聯絡人信箱點「同意轉出」（不點的話約 5 天後自動完成）
+- **Cloudflare**：`cloudflared tunnel login` 會打開瀏覽器授權；可能會寄聯絡人驗證信；帳號要開 2FA、綁好付款方式
+- **DNSSEC 有開的話**：移除 DS 紀錄後要等 24 到 48 小時，讓舊紀錄從快取過期，再重跑換 nameserver
 
 **腳本的規則**
 
 - 每支都有 `--dry-run`，先印出會做什麼，不會真的執行
 - 可以重複執行，做過的步驟會跳過
-- 搬 DNS 紀錄前，先列出 Route 53 和 Cloudflare 兩邊的差異，等我確認才寫入
-- 機密只從環境變數讀：`CLOUDFLARE_API_TOKEN`、AWS 憑證、授權碼。不寫進檔案，也不 commit
+- 搬 DNS 紀錄前，先列出要新增的紀錄，等我確認才寫入；Route 53 的 Alias 紀錄和不支援的類型會另外列出來，請我手動處理
+- 機密不寫進 repo：Cloudflare token 從環境變數或 macOS 鑰匙圈讀；授權碼只放在記憶體裡，不存檔、不顯示。備份和狀態放在 `scripts/dns/.state/`，已經加進 `.gitignore`
+- 相容 macOS 內建的 bash 3.2
 - `aws route53domains` 的指令一律加上 `--region us-east-1`
 
 **一定要手動做的事**
@@ -147,11 +183,11 @@ GitHub Pages 的紀錄一定要關掉 proxy（灰色雲朵）。開著的話，G
 ## 實作階段
 
 - [ ] 待確認：網域名稱、Route 53 現有的 DNS 紀錄、有沒有 email
-- [ ] `scripts/dns/01-export.sh`：備份 Route 53
-- [ ] `scripts/dns/02-cloudflare-zone.sh`：DNS 搬到 Cloudflare，確認 GitHub Pages 和 email 都正常
-- [ ] `scripts/dns/03-transfer.sh`：註冊商轉移到 Cloudflare，打開自動續約和 DNSSEC
+- [x] `scripts/dns/` 腳本和 `setup.sh` 精靈（還沒在真的帳號上跑過）
+- [ ] 先跑 `setup.sh --dry-run`，確認流程和要新增的 DNS 紀錄
+- [ ] 正式執行：01 備份 → 02 DNS 搬到 Cloudflare → 04 Tunnel + Access → 03 註冊商轉移
+- [ ] 轉移完成後：Cloudflare 重新打開 DNSSEC，確認自動續約
 - [ ] 刪除 Route 53 的 hosted zone
-- [ ] `scripts/dns/04-tunnel-access.sh`：Tunnel、One-time PIN、Access 應用程式
 - [ ] `gateway/`：驗證 JWT、角色、額度、排隊、SSE、Web Push
 - [ ] `web/`：手機優先的 PWA（聊天、任務列表、成果、剩餘額度）
 - [ ] 把 Discord bot 改成呼叫 gateway
