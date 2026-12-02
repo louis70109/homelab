@@ -19,6 +19,9 @@
 docs/adr/           架構決策紀錄（ADR），編號 0001、0002…
 docs/adr/assets/    ADR 用的圖（SVG）
 scripts/            air 上執行的 shell 腳本（ttl-cleanup.sh 等）
+scripts/dns/        網域搬遷腳本，只在人類自己的電腦上跑（ADR-0002）
+gateway/            Discord bot 和 PWA 共用的後端（ADR-0002）
+web/                給朋友用的 PWA 前端（ADR-0002）
 launchd/            launchd plist，安裝到 ~/Library/LaunchAgents/
 bot/                Discord bot（Node 22+）
 pi/skills/          pi skill（rex-subagent、offload-to-win 等）
@@ -79,8 +82,9 @@ pi/extensions/      pi extension（例如回報 OSC 7501 狀態）
 2. **不要碰機密**：不讀 `~/.ssh`、鑰匙圈、瀏覽器資料、別人的 `.env`。看到機密也不要印出來，不要寫進 log 或 commit
 3. **sandbox 擋住就停下來問**。不要用 `dangerouslyDisableSandbox` 或任何方法繞過 sandbox
 4. **任務結束前一定要保存成果**：commit 並 push 到 `agent/<YYYY-MM-DD>-<短名稱>` branch，然後回報 branch 名稱
-5. **不要動 home lab 本身**：Tailscale 設定、launchd、Discord bot、TTL 腳本、這個 repo 的 `main` 都不能改。需要改的話，回報給人類
+5. **不要動 home lab 本身**：Tailscale 設定、launchd、Discord bot、gateway、TTL 腳本、這個 repo 的 `main` 都不能改。需要改的話，回報給人類
 6. **危險操作先問**：刪除 git 歷史、`rm -rf` 任務資料夾以外的東西、安裝全域套件、對外發送資料，全部要先得到人類同意
+7. **不要碰網域和雲端帳號**：不執行 `scripts/dns/` 裡的腳本，不呼叫 Cloudflare 或 AWS 的 API，不讀取它們的 token 或憑證
 
 ### 角色和模型
 
